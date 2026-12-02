@@ -2,6 +2,12 @@
 
 Cada versión lleva número (mayor.menor.parche) y fecha. Esta página se muestra en la app en /novedades.
 
+## 1.6.1 — 2026-12-02
+
+- **Más rápida**: el servidor pasa a Frankfurt (`fra1`), junto a la base de datos, en lugar de Washington. Cada consulta ya no cruza el Atlántico.
+- La sesión se guarda firmada en una cookie 5 minutos: una consulta menos en cada página (al cambiar el perfil se renueva al momento).
+- Sensación de app: barra de carga al tocar, transición suave entre pantallas sin pantallazo blanco, precarga de la página al tocar un enlace (Chrome/Android) y freno al doble toque en formularios.
+
 ## 1.6.0 — 2026-12-02
 
 - Nueva sección **Viajes** en Hogar: cada viaje con origen, destino y, si queréis, fechas de ida y vuelta.

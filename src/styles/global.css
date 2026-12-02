@@ -592,3 +592,45 @@
   .cola-fila[data-estado="error"] .cola-estado { color: var(--danger); }
   .cola-fila progress { width: 100%; height: 0.5rem; accent-color: var(--accent); }
 }
+
+/* ── Sensación de app nativa ──────────────────────────────────────────── */
+
+/* Transición suave entre páginas, sin pantallazo en blanco (Chrome y Safari recientes) */
+@view-transition {
+  navigation: auto;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.15s;
+}
+
+/* Barra de carga: aparece al tocar un enlace o enviar un formulario */
+.barra-carga {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 3px;
+  z-index: 1000;
+  pointer-events: none;
+  background: var(--accent);
+  transform-origin: left;
+  transform: scaleX(0);
+  opacity: 0;
+}
+.cargando .barra-carga {
+  opacity: 1;
+  animation: barra-carga 2.5s cubic-bezier(0.1, 0.7, 0.2, 1) forwards;
+}
+@keyframes barra-carga {
+  from { transform: scaleX(0.05); }
+  to { transform: scaleX(0.9); }
+}
+
+/* Feedback inmediato al pulsar y sin retardos de toque */
+a, button, summary, label, select, input[type="checkbox"] { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.btn:active, .icono-btn:active, .marcar:active { transform: scale(0.96); }
+.cargando form[data-enviando] .marcar { opacity: 0.6; }
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+  .cargando .barra-carga { animation: none; transform: scaleX(0.6); }
+}
