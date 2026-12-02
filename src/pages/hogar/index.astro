@@ -6,17 +6,23 @@ import { productoCompra, restaurante, titulo } from "@/db/schema";
 import { eventosEnRango } from "@/lib/eventos";
 import { fechaMadrid, sumarDias } from "@/lib/fechas";
 import { formatoEuros, LIMPIEZA, pendienteLimpieza } from "@/lib/hogar";
+import { cuentaAtras, viajesDe } from "@/lib/viajes";
 
 const hogar = Astro.locals.hogar!;
 const hoy = fechaMadrid();
 
-const [semana, [compra], [pelis], [restaurantes], limpieza] = await Promise.all([
+const [semana, [compra], [pelis], [restaurantes], limpieza, viajes] = await Promise.all([
   eventosEnRango(hogar.id, hoy, sumarDias(hoy, 7)),
   db.select({ n: count() }).from(productoCompra).where(and(eq(productoCompra.hogarId, hogar.id), isNull(productoCompra.compradoEn))),
   db.select({ n: count() }).from(titulo).where(and(eq(titulo.hogarId, hogar.id), isNull(titulo.vistaEn))),
   db.select({ n: count() }).from(restaurante).where(and(eq(restaurante.hogarId, hogar.id), isNull(restaurante.visitadoEn))),
   pendienteLimpieza(hogar.id),
+  viajesDe(hogar.id),
 ]);
+const proximoViaje = viajes.proximos[0];
+const datoViaje = proximoViaje
+  ? [`${proximoViaje.destino}`, cuentaAtras(proximoViaje, hoy)].filter(Boolean).join(" · ")
+  : "Ningún viaje a la vista";
 const proximos = semana.filter((e) => !(e.tipo === "tarea" && e.completado)).length;
 const plural = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`;
 
@@ -55,6 +61,13 @@ const secciones = [
     titulo: "Restaurantes",
     texto: "Sitios a los que queréis ir. Al ir, se tacha.",
     dato: restaurantes.n ? plural(restaurantes.n, "pendiente", "pendientes") : "Nada pendiente",
+  },
+  {
+    href: "/hogar/viajes",
+    icono: "🧳",
+    titulo: "Viajes",
+    texto: "Qué llevar y qué hacer antes de salir, sin olvidar nada.",
+    dato: datoViaje,
   },
 ];
 ---

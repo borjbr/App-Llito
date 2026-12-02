@@ -1,0 +1,485 @@
+---
+import App from "@/layouts/App.astro";
+import { and, eq, isNotNull } from "drizzle-orm";
+import { db } from "@/db/client";
+import { elementoViaje, viaje, type ElementoViaje, type ListaViaje } from "@/db/schema";
+import { normalizar } from "@/lib/alimentos";
+import { miembrosDe } from "@/lib/familia";
+import { esFechaValida } from "@/lib/fechas";
+import { campo } from "@/lib/hogar";
+import {
+  CATEGORIAS_VIAJE,
+  LISTAS,
+  SUGERENCIAS,
+  adivinarCategoria,
+  categoriaDe,
+  cuentaAtras,
+  elementosDe,
+  esLista,
+  fechasViaje,
+  separarNombres,
+  viajeDelHogar,
+} from "@/lib/viajes";
+
+const usuario = Astro.locals.user!;
+const hogar = Astro.locals.hogar!;
+const v = await viajeDelHogar(hogar.id, Astro.params.id!);
+if (!v) return Astro.redirect("/hogar/viajes", 303);
+
+const base = `/hogar/viajes/${v.id}`;
+const param = Astro.url.searchParams.get("lista");
+let lista: ListaViaje = esLista(param) ? param : "llevar";
+const urlLista = (l: ListaViaje, extra = "") => `${base}?lista=${l}${extra}`;
+const LIMITE = 80;
+
+let error = "";
+let valorNombre = "";
+let editando: string | null = Astro.url.searchParams.get("editar");
+let errorEdicion = "";
+let erroresViaje: string[] = [];
+let valoresViaje = { origen: v.origen, destino: v.destino, ida: v.fechaIda ?? "", vuelta: v.fechaVuelta ?? "" };
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const accion = String(form.get("accion") ?? "");
+  const id = String(form.get("id") ?? "");
+  const listaForm = form.get("lista");
+  if (esLista(listaForm)) lista = listaForm;
+  const ahora = new Date();
+  const delViaje = (extra = eq(elementoViaje.id, id)) => and(eq(elementoViaje.viajeId, v.id), eq(elementoViaje.hogarId, hogar.id), extra);
+  const tocarViaje = () => db.update(viaje).set({ updatedAt: ahora }).where(eq(viaje.id, v.id));
+
+  if (accion === "anadir") {
+    // La sugerencia pulsada llega como «Nombre|categoría»; si no, se usa el campo de texto
+    const sugerencia = String(form.get("sugerencia") ?? "");
+    const [nombreSug, catSug] = sugerencia.split("|");
+    const texto = nombreSug ? nombreSug : (campo(form, "nombre", 300) ?? "");
+    const elegida = catSug ?? String(form.get("categoria") ?? "auto");
+    valorNombre = texto;
+    if (!texto) {
+      error = lista === "llevar" ? "Escribe qué hay que llevar." : "Escribe qué hay que hacer.";
+    } else {
+      const nombres = separarNombres(texto);
+      const yaEstan = new Set(
+        (await db.select({ nombre: elementoViaje.nombre }).from(elementoViaje).where(delViaje(eq(elementoViaje.lista, lista)))).map((e) => normalizar(e.nombre)),
+      );
+      const nuevos = nombres.filter((n) => !yaEstan.has(normalizar(n)));
+      const categoriaPara = (n: string) => (CATEGORIAS_VIAJE[lista].some((c) => c.id === elegida) ? elegida : adivinarCategoria(lista, n));
+      if (nuevos.length) {
+        await db.insert(elementoViaje).values(
+          nuevos.map((nombre) => ({
+            viajeId: v.id,
+            hogarId: hogar.id,
+            lista,
+            categoria: categoriaPara(nombre),
+            nombre,
+            creadoPor: usuario.id,
+            createdAt: ahora,
+            updatedAt: ahora,
+          })),
+        );
+        await tocarViaje();
+      }
+      // Se recuerda la sección elegida a mano para apuntar varias seguidas
+      const cat = !nombreSug && elegida !== "auto" ? `&cat=${elegida}` : "";
+      const donde = nuevos.length === 1 ? `&en=${categoriaPara(nuevos[0])}` : "";
+      const ok = nuevos.length === 0 ? "repetido" : nuevos.length === 1 ? "anadido" : `varios&n=${nuevos.length}`;
+      return Astro.redirect(urlLista(lista, `&ok=${ok}${donde}${cat}${nombreSug ? "&desde=ideas#ideas" : "#anadir"}`), 303);
+    }
+  } else if (accion === "marcar") {
+    await db.update(elementoViaje).set({ hechoEn: ahora, hechoPor: usuario.id, updatedAt: ahora }).where(delViaje());
+    return Astro.redirect(urlLista(lista, `#e-${id}`), 303);
+  } else if (accion === "desmarcar") {
+    await db.update(elementoViaje).set({ hechoEn: null, hechoPor: null, updatedAt: ahora }).where(delViaje());
+    return Astro.redirect(urlLista(lista, `#e-${id}`), 303);
+  } else if (accion === "borrar") {
+    await db.delete(elementoViaje).where(delViaje());
+    return Astro.redirect(urlLista(lista, "&ok=borrado"), 303);
+  } else if (accion === "guardar") {
+    editando = id;
+    const nombre = campo(form, "nombre", LIMITE);
+    const categoria = String(form.get("categoria") ?? "");
+    if (!nombre) {
+      errorEdicion = "El nombre no puede quedar vacío.";
+    } else {
+      await db
+        .update(elementoViaje)
+        .set({
+          nombre: nombre.charAt(0).toUpperCase() + nombre.slice(1),
+          cantidad: campo(form, "cantidad", 40),
+          categoria: CATEGORIAS_VIAJE[lista].some((c) => c.id === categoria) ? categoria : "otros",
+          updatedAt: ahora,
+        })
+        .where(delViaje());
+      return Astro.redirect(urlLista(lista, `&ok=guardado#e-${id}`), 303);
+    }
+  } else if (accion === "desmarcar-todo") {
+    await db
+      .update(elementoViaje)
+      .set({ hechoEn: null, hechoPor: null, updatedAt: ahora })
+      .where(delViaje(and(eq(elementoViaje.lista, lista), isNotNull(elementoViaje.hechoEn))));
+    return Astro.redirect(urlLista(lista, "&ok=desmarcado"), 303);
+  } else if (accion === "editar-viaje") {
+    valoresViaje = {
+      origen: campo(form, "origen", LIMITE) ?? "",
+      destino: campo(form, "destino", LIMITE) ?? "",
+      ida: String(form.get("ida") ?? ""),
+      vuelta: String(form.get("vuelta") ?? ""),
+    };
+    if (!valoresViaje.origen) erroresViaje.push("Escribe desde dónde salís.");
+    if (!valoresViaje.destino) erroresViaje.push("Escribe adónde vais.");
+    if ((valoresViaje.ida && !esFechaValida(valoresViaje.ida)) || (valoresViaje.vuelta && !esFechaValida(valoresViaje.vuelta))) erroresViaje.push("Revisa las fechas.");
+    else if (valoresViaje.ida && valoresViaje.vuelta && valoresViaje.vuelta < valoresViaje.ida) erroresViaje.push("La vuelta no puede ser antes que la ida.");
+    if (!erroresViaje.length) {
+      await db
+        .update(viaje)
+        .set({
+          origen: valoresViaje.origen,
+          destino: valoresViaje.destino,
+          fechaIda: valoresViaje.ida || null,
+          fechaVuelta: valoresViaje.vuelta || null,
+          updatedAt: ahora,
+        })
+        .where(and(eq(viaje.id, v.id), eq(viaje.hogarId, hogar.id)));
+      return Astro.redirect(urlLista(lista, "&ok=viaje"), 303);
+    }
+  } else if (accion === "borrar-viaje") {
+    if (form.get("confirmar") === "si") {
+      await db.delete(viaje).where(and(eq(viaje.id, v.id), eq(viaje.hogarId, hogar.id)));
+      return Astro.redirect("/hogar/viajes?ok=borrado", 303);
+    }
+    erroresViaje.push("Marca la casilla para confirmar que quieres borrarlo.");
+  }
+}
+
+const [elementos, miembros] = await Promise.all([elementosDe(v.id), miembrosDe(hogar.id)]);
+const quien = new Map(miembros.map((m) => [m.id, m]));
+const deLista = (l: ListaViaje) => elementos.filter((e) => e.lista === l);
+const actuales = deLista(lista);
+const hechos = actuales.filter((e) => e.hechoEn).length;
+const pendientesDe = (l: ListaViaje) => deLista(l).filter((e) => !e.hechoEn).length;
+const pct = actuales.length ? Math.round((hechos / actuales.length) * 100) : 0;
+const info = LISTAS[lista];
+
+// Secciones en orden fijo; dentro de cada una, primero lo pendiente
+const secciones = CATEGORIAS_VIAJE[lista]
+  .map((c) => {
+    const items = actuales.filter((e) => categoriaDe(lista, e.categoria).id === c.id);
+    const orden = (e: ElementoViaje) => (e.hechoEn ? 1 : 0);
+    return { ...c, items: items.sort((a, b) => orden(a) - orden(b)), hechos: items.filter((e) => e.hechoEn).length };
+  })
+  .filter((s) => s.items.length);
+
+const presentes = new Set(actuales.map((e) => normalizar(e.nombre)));
+const ideas = SUGERENCIAS[lista].filter((s) => !presentes.has(normalizar(s.nombre)));
+
+if (editando && !actuales.some((e) => e.id === editando)) editando = null;
+const catRecordada = Astro.url.searchParams.get("cat") ?? "auto";
+
+const q = Astro.url.searchParams;
+const okCode = q.get("ok") ?? "";
+const desdeIdeas = q.get("desde") === "ideas";
+const enCat = q.get("en") ? categoriaDe(lista, q.get("en")!) : null;
+const MENSAJES: Record<string, string> = {
+  creado: "Viaje creado. Empezad a apuntar lo que hay que llevar.",
+  copiado: "Viaje creado con las listas del viaje anterior, todo sin marcar.",
+  anadido: enCat ? `Apuntado en ${enCat.icono} ${enCat.nombre}.` : "Apuntado.",
+  varios: `Apuntadas ${q.get("n")} cosas, cada una en su sección.`,
+  repetido: "Eso ya estaba en la lista.",
+  borrado: "Quitado de la lista.",
+  guardado: "Cambios guardados.",
+  desmarcado: lista === "llevar" ? "Todo desmarcado. Listos para hacer la maleta de vuelta." : "Todas las tareas vuelven a estar pendientes.",
+  viaje: "Datos del viaje guardados.",
+};
+const ok = MENSAJES[okCode];
+const fechas = fechasViaje(v);
+const falta = cuentaAtras(v);
+const autor = (id: string | null) => (id && miembros.length > 1 ? quien.get(id) : undefined);
+const detalleDe = (e: ElementoViaje) => {
+  const a = autor(e.hechoEn ? e.hechoPor : null);
+  return [e.cantidad, a && `${a.avatar} ${a.nombre}`].filter(Boolean).join(" · ");
+};
+---
+
+<App title={`Viaje a ${v.destino}`}>
+  <header class="grid gap-2">
+    <a href="/hogar/viajes" class="btn btn-ghost volver"><span aria-hidden="true">←</span> Viajes</a>
+    <h1 class="viaje-titulo" style="color: var(--hogar);">
+      <span>{v.origen}</span> <span aria-label="a">→</span> <span>{v.destino}</span>
+    </h1>
+    {(fechas || falta) && <p class="text-muted">{[fechas, falta].filter(Boolean).join(" · ")}</p>}
+  </header>
+
+  {ok && <div class="alert alert-ok" role="status"><p>{ok}</p></div>}
+
+  <nav class="pestanas" aria-label="Listas del viaje">
+    {
+      (["llevar", "tarea"] as const).map((l) => (
+        <a href={urlLista(l)} aria-current={lista === l ? "page" : undefined}>
+          <span aria-hidden="true">{LISTAS[l].icono}</span> {LISTAS[l].nombre}
+          {pendientesDe(l) > 0 && <span class="num">{pendientesDe(l)}</span>}
+        </a>
+      ))
+    }
+  </nav>
+
+  {
+    actuales.length > 0 && (
+      <div class="progreso" aria-live="polite">
+        <div class="flex items-baseline justify-between gap-2">
+          <strong class="num">
+            {hechos} de {actuales.length} {info.hecho}
+          </strong>
+          {hechos === actuales.length && <span class="chip chip-ok">¡Todo listo!</span>}
+        </div>
+        <span class="barra" role="img" aria-label={`${pct} % ${info.hecho}`}>
+          <span style={`width: ${pct}%`} />
+        </span>
+      </div>
+    )
+  }
+
+  <form method="post" action={urlLista(lista)} class="form-alta" id="anadir" novalidate>
+    <input type="hidden" name="accion" value="anadir" />
+    <input type="hidden" name="lista" value={lista} />
+    <div class="form-alta-linea con-extra">
+      <div class="field">
+        <label class="label" for="nombre">{lista === "llevar" ? "¿Qué hay que llevar?" : "¿Qué hay que hacer?"}</label>
+        <input
+          class="input"
+          id="nombre"
+          name="nombre"
+          value={valorNombre}
+          required
+          maxlength="300"
+          autocomplete="off"
+          enterkeyhint="done"
+          placeholder={info.placeholder}
+          aria-describedby={error ? "nombre-error nombre-ayuda" : "nombre-ayuda"}
+          aria-invalid={error ? "true" : undefined}
+          autofocus={error || (!desdeIdeas && ["anadido", "varios", "repetido"].includes(okCode)) ? true : undefined}
+        />
+      </div>
+      <div class="field">
+        <label class="label" for="categoria">Sección</label>
+        <select class="input" id="categoria" name="categoria">
+          <option value="auto" selected={catRecordada === "auto"}>✨ Automática</option>
+          {
+            CATEGORIAS_VIAJE[lista].map((c) => (
+              <option value={c.id} selected={catRecordada === c.id}>
+                {c.icono} {c.nombre}
+              </option>
+            ))
+          }
+        </select>
+      </div>
+      <button class="btn btn-primary" type="submit"><span aria-hidden="true">＋</span> Añadir</button>
+    </div>
+    {error && <p class="field-error" id="nombre-error">{error}</p>}
+    <p class="hint" id="nombre-ayuda">Separa con comas para apuntar varias cosas. Con «Automática», cada una va a su sección.</p>
+  </form>
+
+  <section class="grid gap-4" aria-labelledby="titulo-lista">
+    <div class="flex items-center justify-between gap-2 flex-wrap">
+      <h2 id="titulo-lista">{info.nombre}</h2>
+      {
+        hechos > 0 && (
+          <form method="post" action={urlLista(lista)}>
+            <input type="hidden" name="accion" value="desmarcar-todo" />
+            <input type="hidden" name="lista" value={lista} />
+            <button class="btn btn-ghost" type="submit">
+              <span aria-hidden="true">↺</span> {lista === "llevar" ? "Desmarcar todo (para la vuelta)" : "Desmarcar todo"}
+            </button>
+          </form>
+        )
+      }
+    </div>
+
+    {
+      secciones.length === 0 ? (
+        <div class="card vacio-lista">
+          <span class="emoji" aria-hidden="true">{info.icono}</span>
+          <p>{info.vacio}</p>
+        </div>
+      ) : (
+        secciones.map((s) => (
+          <div class="grupo-dia">
+            <h3 class="seccion-titulo">
+              <span aria-hidden="true">{s.icono}</span> {s.nombre}
+              <span class="chip num" aria-label={`${s.hechos} de ${s.items.length} ${info.hecho}`}>
+                {s.hechos}/{s.items.length}
+              </span>
+            </h3>
+            <ul class="lista">
+              {s.items.map((e) =>
+                editando === e.id ? (
+                  <li class="fila-edicion card" id={`e-${e.id}`}>
+                    <form method="post" action={urlLista(lista)} class="grid gap-3" novalidate aria-label={`Editar ${e.nombre}`}>
+                      <input type="hidden" name="accion" value="guardar" />
+                      <input type="hidden" name="lista" value={lista} />
+                      <input type="hidden" name="id" value={e.id} />
+                      <div class="field">
+                        <label class="label" for={`e-nombre-${e.id}`}>Nombre</label>
+                        <input class="input" id={`e-nombre-${e.id}`} name="nombre" value={e.nombre} required maxlength={LIMITE} autocomplete="off" aria-invalid={errorEdicion ? "true" : undefined} autofocus />
+                        {errorEdicion && <p class="field-error">{errorEdicion}</p>}
+                      </div>
+                      <div class="edicion-linea">
+                        <div class="field">
+                          <label class="label" for={`e-cat-${e.id}`}>Sección</label>
+                          <select class="input" id={`e-cat-${e.id}`} name="categoria">
+                            {CATEGORIAS_VIAJE[lista].map((c) => (
+                              <option value={c.id} selected={categoriaDe(lista, e.categoria).id === c.id}>
+                                {c.icono} {c.nombre}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        {lista === "llevar" && (
+                          <div class="field">
+                            <label class="label" for={`e-cant-${e.id}`}>Cantidad <span class="hint">(opcional)</span></label>
+                            <input class="input" id={`e-cant-${e.id}`} name="cantidad" value={e.cantidad ?? ""} maxlength="40" autocomplete="off" placeholder="3" />
+                          </div>
+                        )}
+                      </div>
+                      <div class="flex gap-2 flex-wrap">
+                        <button class="btn btn-primary" type="submit">Guardar</button>
+                        <a class="btn btn-ghost" href={urlLista(lista, `#e-${e.id}`)}>Cancelar</a>
+                      </div>
+                    </form>
+                  </li>
+                ) : (
+                  <li class="fila" id={`e-${e.id}`} data-hecha={e.hechoEn ? "" : undefined}>
+                    <form method="post" action={urlLista(lista)}>
+                      <input type="hidden" name="accion" value={e.hechoEn ? "desmarcar" : "marcar"} />
+                      <input type="hidden" name="lista" value={lista} />
+                      <input type="hidden" name="id" value={e.id} />
+                      <button class="marcar" type="submit" aria-pressed={e.hechoEn ? "true" : "false"} aria-label={`${e.hechoEn ? info.desmarcar : info.marcar}: ${e.nombre}`}>
+                        <span />
+                      </button>
+                    </form>
+                    <div class="fila-texto">
+                      <span class="fila-titulo">{e.nombre}</span>
+                      {detalleDe(e) && <span class="fila-detalle">{detalleDe(e)}</span>}
+                    </div>
+                    <div class="fila-acciones">
+                      <a class="icono-btn" href={urlLista(lista, `&editar=${e.id}#e-${e.id}`)} aria-label={`Editar ${e.nombre}`} title="Editar o cambiar de sección">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+                      </a>
+                      <form method="post" action={urlLista(lista)}>
+                        <input type="hidden" name="accion" value="borrar" />
+                        <input type="hidden" name="lista" value={lista} />
+                        <input type="hidden" name="id" value={e.id} />
+                        <button class="icono-btn peligro" type="submit" aria-label={`Quitar ${e.nombre} de la lista`}>
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+                        </button>
+                      </form>
+                    </div>
+                  </li>
+                ),
+              )}
+            </ul>
+          </div>
+        ))
+      )
+    }
+  </section>
+
+  {
+    ideas.length > 0 && (
+      <details class="historial" id="ideas" open={actuales.length === 0 || desdeIdeas ? true : undefined}>
+        <summary>
+          <span aria-hidden="true">💡</span> Ideas para no olvidar nada
+        </summary>
+        <form method="post" action={urlLista(lista)} class="ideas">
+          <input type="hidden" name="accion" value="anadir" />
+          <input type="hidden" name="lista" value={lista} />
+          {ideas.map((i) => (
+            <button class="idea" type="submit" name="sugerencia" value={`${i.nombre}|${i.categoria}`} aria-label={`Añadir ${i.nombre}`}>
+              <span aria-hidden="true">＋ {categoriaDe(lista, i.categoria).icono}</span> {i.nombre}
+            </button>
+          ))}
+        </form>
+        <p class="hint mt-2">Un toque y se apunta en su sección.</p>
+      </details>
+    )
+  }
+
+  <details class="historial" open={erroresViaje.length > 0 ? true : undefined}>
+    <summary><span aria-hidden="true">✏️</span> Editar o borrar el viaje</summary>
+    {
+      erroresViaje.length > 0 && (
+        <div class="alert alert-error mb-3" role="alert">
+          <p>{erroresViaje.join(" ")}</p>
+        </div>
+      )
+    }
+    <form method="post" action={urlLista(lista)} class="grid gap-3" novalidate>
+      <input type="hidden" name="accion" value="editar-viaje" />
+      <input type="hidden" name="lista" value={lista} />
+      <div class="edicion-linea">
+        <div class="field">
+          <label class="label" for="v-origen">Origen</label>
+          <input class="input" id="v-origen" name="origen" value={valoresViaje.origen} required maxlength={LIMITE} autocomplete="off" />
+        </div>
+        <div class="field">
+          <label class="label" for="v-destino">Destino</label>
+          <input class="input" id="v-destino" name="destino" value={valoresViaje.destino} required maxlength={LIMITE} autocomplete="off" />
+        </div>
+      </div>
+      <div class="edicion-linea">
+        <div class="field">
+          <label class="label" for="v-ida">Ida <span class="hint">(opcional)</span></label>
+          <input class="input" type="date" id="v-ida" name="ida" value={valoresViaje.ida} />
+        </div>
+        <div class="field">
+          <label class="label" for="v-vuelta">Vuelta <span class="hint">(opcional)</span></label>
+          <input class="input" type="date" id="v-vuelta" name="vuelta" value={valoresViaje.vuelta} />
+        </div>
+      </div>
+      <button class="btn btn-primary justify-self-start" type="submit">Guardar viaje</button>
+    </form>
+    <form method="post" action={urlLista(lista)} class="borrar-viaje grid gap-2">
+      <input type="hidden" name="accion" value="borrar-viaje" />
+      <label class="check-linea">
+        <input type="checkbox" name="confirmar" value="si" required />
+        <span>Sí, borrar este viaje y sus dos listas</span>
+      </label>
+      <button class="btn btn-danger justify-self-start" type="submit">Borrar viaje</button>
+    </form>
+  </details>
+</App>
+
+<style>
+  .viaje-titulo { display: flex; flex-wrap: wrap; column-gap: 0.4rem; overflow-wrap: anywhere; }
+  .progreso { display: grid; gap: 0.5rem; padding: 0.9rem 1rem; border-radius: var(--radius-lg); background: var(--hogar-soft); }
+  .barra { display: block; height: 0.6rem; border-radius: 999px; background: var(--surface); overflow: hidden; }
+  .barra > span { display: block; height: 100%; background: var(--hogar); border-radius: inherit; transition: width 0.3s; }
+  .seccion-titulo { display: flex; align-items: center; gap: 0.4rem; }
+  .seccion-titulo .chip { margin-left: auto; text-transform: none; letter-spacing: 0; }
+  .fila-edicion { padding: 1rem; border: 2px solid var(--hogar); }
+  .edicion-linea { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.75rem; }
+  .ideas { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .idea {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    min-height: 44px;
+    padding: 0.3rem 0.9rem;
+    border-radius: 999px;
+    border: 1px dashed var(--hogar);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 700;
+    font-size: 0.92rem;
+    cursor: pointer;
+  }
+  .idea:hover { background: var(--hogar-soft); }
+  .idea:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  .borrar-viaje { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+  .check-linea { display: flex; align-items: center; gap: 0.6rem; min-height: 44px; cursor: pointer; }
+  .check-linea input { width: 1.25rem; height: 1.25rem; accent-color: var(--danger); }
+  @media (max-width: 380px) {
+    .edicion-linea { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
