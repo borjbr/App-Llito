@@ -507,3 +507,61 @@ export type Restaurante = typeof restaurante.$inferSelect;
 export type JornadaLimpieza = typeof jornadaLimpieza.$inferSelect;
 export type Titulo = typeof titulo.$inferSelect;
 export type TipoTitulo = (typeof TIPOS_TITULO)[number];
+
+/* ── Hogar: viajes ─────────────────────────────────────────────────────── */
+
+/** Un viaje de la familia: de dónde a dónde y, si se sabe, cuándo. */
+export const viaje = sqliteTable(
+  "viaje",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    hogarId: text("hogar_id")
+      .notNull()
+      .references(() => hogar.id, { onDelete: "cascade" }),
+    origen: text("origen").notNull(),
+    destino: text("destino").notNull(),
+    /** Días en hora de Madrid (YYYY-MM-DD), opcionales */
+    fechaIda: text("fecha_ida"),
+    fechaVuelta: text("fecha_vuelta"),
+    creadoPor: text("creado_por").references(() => user.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [index("viaje_hogar_idx").on(t.hogarId, t.fechaIda)],
+);
+
+export const TIPOS_LISTA_VIAJE = ["llevar", "tarea"] as const;
+
+/**
+ * Cosa que llevar o tarea de un viaje. Como en la compra, lo hecho no se borra:
+ * se marca con `hechoEn` y se puede desmarcar (por ejemplo, para la vuelta).
+ */
+export const elementoViaje = sqliteTable(
+  "elemento_viaje",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    viajeId: text("viaje_id")
+      .notNull()
+      .references(() => viaje.id, { onDelete: "cascade" }),
+    hogarId: text("hogar_id")
+      .notNull()
+      .references(() => hogar.id, { onDelete: "cascade" }),
+    lista: text("lista", { enum: TIPOS_LISTA_VIAJE }).notNull(),
+    /** Sección: ropa, bebe, comida… (ver CATEGORIAS_VIAJE en src/lib/viajes.ts) */
+    categoria: text("categoria").notNull().default("otros"),
+    nombre: text("nombre").notNull(),
+    cantidad: text("cantidad"),
+    creadoPor: text("creado_por").references(() => user.id, { onDelete: "set null" }),
+    hechoEn: integer("hecho_en", { mode: "timestamp_ms" }),
+    hechoPor: text("hecho_por").references(() => user.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [index("elemento_viaje_viaje_idx").on(t.viajeId, t.lista)],
+);
+
+export type Viaje = typeof viaje.$inferSelect;
+export type ElementoViaje = typeof elementoViaje.$inferSelect;
+export type ListaViaje = (typeof TIPOS_LISTA_VIAJE)[number];

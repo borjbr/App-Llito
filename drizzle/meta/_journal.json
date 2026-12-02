@@ -64,6 +64,13 @@
       "when": 1794650793078,
       "tag": "0008_galeria",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796198146179,
+      "tag": "0009_viajes",
+      "breakpoints": true
     }
   ]
 }

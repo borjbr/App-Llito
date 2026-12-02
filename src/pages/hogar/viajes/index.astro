@@ -1,0 +1,256 @@
+---
+import App from "@/layouts/App.astro";
+import { db } from "@/db/client";
+import { viaje } from "@/db/schema";
+import { esFechaValida, fechaMadrid } from "@/lib/fechas";
+import { campo } from "@/lib/hogar";
+import { copiarListas, cuentaAtras, fechasViaje, ruta, viajesDe, type ViajeConProgreso } from "@/lib/viajes";
+
+const usuario = Astro.locals.user!;
+const hogar = Astro.locals.hogar!;
+const aqui = "/hogar/viajes";
+const LIMITE = 80;
+
+type Errores = Partial<Record<"origen" | "destino" | "fechas", string>>;
+let errores: Errores = {};
+let valores = { origen: "", destino: "", ida: "", vuelta: "", copiar: "" };
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  valores = {
+    origen: campo(form, "origen", LIMITE) ?? "",
+    destino: campo(form, "destino", LIMITE) ?? "",
+    ida: String(form.get("ida") ?? ""),
+    vuelta: String(form.get("vuelta") ?? ""),
+    copiar: String(form.get("copiar") ?? ""),
+  };
+  if (!valores.origen) errores.origen = "Escribe desde dónde salís.";
+  if (!valores.destino) errores.destino = "Escribe adónde vais.";
+  if ((valores.ida && !esFechaValida(valores.ida)) || (valores.vuelta && !esFechaValida(valores.vuelta))) errores.fechas = "Revisa las fechas.";
+  else if (valores.ida && valores.vuelta && valores.vuelta < valores.ida) errores.fechas = "La vuelta no puede ser antes que la ida.";
+
+  if (!Object.keys(errores).length) {
+    const ahora = new Date();
+    const [nuevo] = await db
+      .insert(viaje)
+      .values({
+        hogarId: hogar.id,
+        origen: valores.origen,
+        destino: valores.destino,
+        fechaIda: valores.ida || null,
+        fechaVuelta: valores.vuelta || null,
+        creadoPor: usuario.id,
+        createdAt: ahora,
+        updatedAt: ahora,
+      })
+      .returning({ id: viaje.id });
+    const copiados = valores.copiar ? await copiarListas(hogar.id, valores.copiar, nuevo.id, usuario.id) : 0;
+    return Astro.redirect(`${aqui}/${nuevo.id}?ok=${copiados ? "copiado" : "creado"}`, 303);
+  }
+}
+
+const { proximos, pasados } = await viajesDe(hogar.id);
+const todos = [...proximos, ...pasados];
+// El origen suele ser casa: se propone el del último viaje apuntado
+if (Astro.request.method !== "POST" && todos.length) {
+  valores.origen = [...todos].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0].origen;
+}
+const conListas = todos.filter((v) => v.llevar.total + v.tarea.total > 0);
+const hoy = fechaMadrid();
+const ok = Astro.url.searchParams.get("ok") === "borrado" ? "Viaje borrado." : "";
+const listaErrores = Object.values(errores);
+
+const resumen = (v: ViajeConProgreso) => {
+  const partes = [];
+  if (v.llevar.total) partes.push(`🧳 ${v.llevar.hechos}/${v.llevar.total}`);
+  if (v.tarea.total) partes.push(`✅ ${v.tarea.hechos}/${v.tarea.total}`);
+  return partes.join(" · ") || "Listas vacías";
+};
+const porcentaje = (v: ViajeConProgreso) => {
+  const total = v.llevar.total + v.tarea.total;
+  return total ? Math.round(((v.llevar.hechos + v.tarea.hechos) / total) * 100) : 0;
+};
+---
+
+<App title="Viajes">
+  <header class="grid gap-2">
+    <a href="/hogar" class="btn btn-ghost volver"><span aria-hidden="true">←</span> Hogar</a>
+    <h1 style="color: var(--hogar);">Viajes</h1>
+    <p class="text-muted">Qué llevar y qué hacer antes de salir, para que no se os olvide nada.</p>
+  </header>
+
+  {ok && <div class="alert alert-ok" role="status"><p>{ok}</p></div>}
+
+  {
+    proximos.length > 0 && (
+      <section class="grid gap-3" aria-labelledby="titulo-proximos">
+        <h2 id="titulo-proximos">Próximos</h2>
+        <ul class="lista viajes">
+          {proximos.map((v) => {
+            const fechas = fechasViaje(v);
+            const falta = cuentaAtras(v, hoy);
+            const pct = porcentaje(v);
+            return (
+              <li>
+                <a href={`${aqui}/${v.id}`} class="viaje-tarjeta">
+                  <span class="viaje-icono" aria-hidden="true">🧳</span>
+                  <span class="grid gap-1 min-w-0">
+                    <span class="viaje-ruta">{ruta(v)}</span>
+                    <span class="fila-detalle">{[fechas, falta].filter(Boolean).join(" · ") || "Sin fecha"}</span>
+                    <span class="viaje-progreso">
+                      <span class="barra" role="img" aria-label={`${pct} % hecho`}>
+                        <span style={`width: ${pct}%`} />
+                      </span>
+                      <span class="fila-detalle num">{resumen(v)}</span>
+                    </span>
+                  </span>
+                  <span class="hogar-flecha" aria-hidden="true">→</span>
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+    )
+  }
+
+  <form method="post" action={aqui} class="form-alta" novalidate aria-labelledby="titulo-nuevo">
+    <h2 id="titulo-nuevo" class="text-lg">{todos.length ? "Nuevo viaje" : "Vuestro primer viaje"}</h2>
+    {
+      listaErrores.length > 0 && (
+        <div class="alert alert-error" role="alert">
+          <p>{listaErrores.join(" ")}</p>
+        </div>
+      )
+    }
+    <div class="ruta-campos">
+      <div class="field">
+        <label class="label" for="origen">Origen</label>
+        <input
+          class="input"
+          id="origen"
+          name="origen"
+          value={valores.origen}
+          required
+          maxlength={LIMITE}
+          autocomplete="off"
+          placeholder="Madrid"
+          aria-invalid={errores.origen ? "true" : undefined}
+          aria-describedby={errores.origen ? "origen-error" : undefined}
+        />
+        {errores.origen && <p class="field-error" id="origen-error">{errores.origen}</p>}
+      </div>
+      <span class="ruta-flecha" aria-hidden="true">→</span>
+      <div class="field">
+        <label class="label" for="destino">Destino</label>
+        <input
+          class="input"
+          id="destino"
+          name="destino"
+          value={valores.destino}
+          required
+          maxlength={LIMITE}
+          autocomplete="off"
+          placeholder="Valencia"
+          aria-invalid={errores.destino ? "true" : undefined}
+          aria-describedby={errores.destino ? "destino-error" : undefined}
+          autofocus={errores.destino && !errores.origen ? true : undefined}
+        />
+        {errores.destino && <p class="field-error" id="destino-error">{errores.destino}</p>}
+      </div>
+    </div>
+    <div class="fechas-campos">
+      <div class="field">
+        <label class="label" for="ida">Ida <span class="hint">(opcional)</span></label>
+        <input class="input" type="date" id="ida" name="ida" value={valores.ida} min={valores.ida ? undefined : hoy} aria-invalid={errores.fechas ? "true" : undefined} />
+      </div>
+      <div class="field">
+        <label class="label" for="vuelta">Vuelta <span class="hint">(opcional)</span></label>
+        <input class="input" type="date" id="vuelta" name="vuelta" value={valores.vuelta} aria-invalid={errores.fechas ? "true" : undefined} />
+      </div>
+    </div>
+    {
+      conListas.length > 0 && (
+        <div class="field">
+          <label class="label" for="copiar">Empezar con las listas de <span class="hint">(opcional)</span></label>
+          <select class="input" id="copiar" name="copiar">
+            <option value="">Listas vacías</option>
+            {conListas.map((v) => (
+              <option value={v.id} selected={valores.copiar === v.id}>
+                {ruta(v)}
+                {fechasViaje(v) ? ` (${fechasViaje(v)})` : ""}
+              </option>
+            ))}
+          </select>
+          <p class="hint">Se copia todo sin marcar, para reutilizar la maleta de otro viaje.</p>
+        </div>
+      )
+    }
+    <button class="btn btn-primary" type="submit"><span aria-hidden="true">＋</span> Crear viaje</button>
+  </form>
+
+  {
+    pasados.length > 0 && (
+      <details class="historial">
+        <summary>
+          <span aria-hidden="true">🗺️</span> Viajes pasados <span class="chip num ml-auto">{pasados.length}</span>
+        </summary>
+        <ul class="lista">
+          {pasados.map((v) => (
+            <li class="fila">
+              <span class="marcar hecho" aria-hidden="true"><span>✓</span></span>
+              <a class="fila-texto enlace-fila" href={`${aqui}/${v.id}`}>
+                <span class="fila-titulo">{ruta(v)}</span>
+                <span class="fila-detalle">{[fechasViaje(v), resumen(v)].filter(Boolean).join(" · ")}</span>
+              </a>
+              <span class="hogar-flecha" aria-hidden="true">→</span>
+            </li>
+          ))}
+        </ul>
+        <p class="hint mt-2">Al crear un viaje nuevo puedes empezar con las listas de uno de estos.</p>
+      </details>
+    )
+  }
+</App>
+
+<style>
+  .viajes li { display: grid; }
+  .viaje-tarjeta {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.9rem;
+    padding: 1rem;
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    border: 2px solid var(--line);
+    color: var(--ink);
+    text-decoration: none;
+    transition: border-color 0.15s, transform 0.1s;
+  }
+  .viaje-tarjeta:hover { border-color: var(--hogar); }
+  .viaje-tarjeta:active { transform: scale(0.99); }
+  .viaje-icono {
+    display: grid;
+    place-items: center;
+    width: 3rem;
+    height: 3rem;
+    border-radius: 16px;
+    background: var(--hogar-soft);
+    font-size: 1.5rem;
+  }
+  .viaje-ruta { font-family: var(--font-display); font-size: 1.15rem; font-weight: 700; overflow-wrap: anywhere; }
+  .viaje-progreso { display: grid; grid-template-columns: minmax(3rem, 6rem) auto; align-items: center; gap: 0.6rem; }
+  .barra { display: block; height: 0.5rem; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+  .barra > span { display: block; height: 100%; background: var(--hogar); border-radius: inherit; }
+  .hogar-flecha { color: var(--hogar); font-size: 1.3rem; font-weight: 700; }
+  .ruta-campos { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+  .ruta-flecha { display: none; }
+  @media (min-width: 640px) {
+    .ruta-campos { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: start; }
+    .ruta-flecha { display: block; padding-top: 2.3rem; color: var(--hogar); font-weight: 700; font-size: 1.3rem; }
+  }
+  .fechas-campos { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.75rem; }
+  .enlace-fila { color: inherit; text-decoration: none; min-height: var(--tap); align-content: center; }
+  .historial .fila { grid-template-columns: auto minmax(0, 1fr) auto; }
+</style>

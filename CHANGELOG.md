@@ -2,6 +2,14 @@
 
 Cada versión lleva número (mayor.menor.parche) y fecha. Esta página se muestra en la app en /novedades.
 
+## 1.6.0 — 2026-12-02
+
+- Nueva sección **Viajes** en Hogar: cada viaje con origen, destino y, si queréis, fechas de ida y vuelta.
+- Dos listas por viaje: **Qué llevar** y **Tareas**. Se apunta como en la compra (varias cosas separadas por comas) y se marca al meterlo en la maleta o al hacerlo.
+- Cada cosa va a su sección (Bebé, Ropa, Aseo y botiquín, Comida, Papeles y tecnología, Otros; en tareas: Antes del viaje, Al salir de casa, Otras). Con «Automática» la app la adivina («bañera de la niña» → Bebé) y siempre se puede cambiar.
+- Barra de progreso, «Desmarcar todo» para hacer la maleta de vuelta e ideas de un toque (trona, cuna de viaje, tarjeta sanitaria…).
+- Al crear un viaje se pueden copiar las listas de uno anterior.
+
 ## 1.5.0 — 2026-11-14
 
 - Nueva **Galería** de fotos y vídeos (de 1 minuto como máximo), guardados en vuestra carpeta de Google Drive.
