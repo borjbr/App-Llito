@@ -35,6 +35,10 @@ export const auth = betterAuth({
     // 30 días: es una app de uso diario en el móvil
     expiresIn: 60 * 60 * 24 * 30,
     updateAge: 60 * 60 * 24,
+    // La sesión viaja firmada en una cookie durante 5 minutos: así cada página
+    // no tiene que preguntar a la base de datos quién eres. Al cambiar el perfil
+    // se renueva al momento (ver mi-perfil).
+    cookieCache: { enabled: true, maxAge: 5 * 60 },
   },
 });
 

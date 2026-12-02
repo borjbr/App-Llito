@@ -10,6 +10,7 @@ import { hijo, user as tablaUser } from "@/db/schema";
 import { hijosDe, miembrosDe } from "@/lib/familia";
 import { perfilSchema, leerHijos, aErrores, type Errores, type HijoForm } from "@/lib/validacion";
 import { and, eq, inArray, ne } from "drizzle-orm";
+import { auth, redirigirConCookies } from "@/lib/auth";
 
 const usuario = Astro.locals.user!;
 const hogar = Astro.locals.hogar!;
@@ -75,8 +76,10 @@ if (Astro.request.method === "POST") {
       ...(quitar.length > 0 ? [db.delete(hijo).where(and(eq(hijo.hogarId, hogar.id), inArray(hijo.id, quitar)))] : []),
     ]);
 
-    // Volver a leer para mostrar los ids definitivos y la cabecera actualizada
-    return Astro.redirect("/mi-perfil?guardado=1", 303);
+    // Renovar la sesión en caché (nombre y avatar) y volver a leer para mostrar
+    // los ids definitivos y la cabecera actualizada
+    const renovada = await auth.api.getSession({ headers: Astro.request.headers, query: { disableCookieCache: true }, asResponse: true });
+    return redirigirConCookies(renovada, "/mi-perfil?guardado=1");
   }
 }
 

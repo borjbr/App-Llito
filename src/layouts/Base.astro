@@ -31,8 +31,49 @@ const { title, description = "Organiza el hogar y el cuidado de vuestros hijos."
       href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Bricolage+Grotesque:opsz,wght@12..96,600..700&display=swap"
     />
     <title>{title} · App-Llito</title>
+    <!-- Chrome/Android: empieza a cargar la página en cuanto el dedo toca el enlace -->
+    <script type="speculationrules" is:inline>
+      {
+        "prefetch": [
+          {
+            "where": { "and": [{ "href_matches": "/*" }, { "not": { "href_matches": "/api/*" } }, { "not": { "selector_matches": "[target], [download], [data-sin-precarga]" } }] },
+            "eagerness": "moderate"
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
+    <div class="barra-carga" aria-hidden="true"></div>
+    <script is:inline>
+      // Respuesta inmediata al tocar: barra de carga arriba mientras llega la página
+      (() => {
+        const html = document.documentElement;
+        const cargar = () => html.classList.add("cargando");
+        addEventListener("click", (e) => {
+          const a = e.target instanceof Element && e.target.closest("a[href]");
+          if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || a.target || a.hasAttribute("download")) return;
+          const url = new URL(a.href, location.href);
+          if (url.origin !== location.origin || (url.pathname === location.pathname && url.search === location.search && url.hash)) return;
+          cargar();
+        });
+        addEventListener("submit", (e) => {
+          if (e.defaultPrevented) return;
+          cargar();
+          // Evita el doble toque que enviaría el formulario dos veces
+          const f = e.target;
+          if (f instanceof HTMLFormElement) {
+            if (f.dataset.enviando) e.preventDefault();
+            else f.dataset.enviando = "1";
+          }
+        });
+        // Al volver atrás la página sale de la caché del navegador: limpiar estados
+        addEventListener("pageshow", () => {
+          html.classList.remove("cargando");
+          document.querySelectorAll("form[data-enviando]").forEach((f) => delete f.dataset.enviando);
+        });
+      })();
+    </script>
     <a class="skip-link" href="#contenido">Saltar al contenido</a>
     <slot />
     <script is:inline>
